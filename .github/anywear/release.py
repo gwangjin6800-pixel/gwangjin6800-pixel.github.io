@@ -1,6 +1,7 @@
 """Verify data independently on the isolated signing runner. No network calls."""
 import base64, hashlib, json, math, os, re, struct, sys
 from pathlib import Path
+from datetime import datetime, timezone
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
 
@@ -43,10 +44,18 @@ check(a['correct']/a['total']>=b['correct']/b['total'] and a['wrong']/a['total']
 print('Verified deployed signature and candidate. Classes:',n,'Labels:',len(labels))
 secret=os.environ.pop('MODEL_KEY','')
 if not secret:
-    print('::warning::Training only. Model signing secret is not configured.')
-    sys.exit(0 if obj==live else 1)
+    raise RuntimeError('Cloud model signing is not configured')
 key=Ed25519PrivateKey.from_private_bytes(base64.b64decode(secret,validate=True))
 check(key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)==pubbytes,'wrong key')
+# Keep one signed monthly audit of the active model, including on no-change runs.
+audit=dict(month=datetime.now(timezone.utc).strftime('%Y-%m'),
+           revision=m['revision']+int(obj!=live),
+           digest=sha(previous if obj==live else raw),
+           classes=n,labels=len(labels),synthetic=a)
+body=json.dumps(audit,sort_keys=True,separators=(',',':'))
+proof=key.sign(body.encode('ascii'))
+pub.verify(proof,body.encode('ascii'))
+(folder/'validation.json').write_bytes(json.dumps(dict(payload=body,signature=base64.b64encode(proof).decode()),separators=(',',':')).encode('ascii'))
 if obj==live:
     print('Signing ready. UNCHANGED')
     sys.exit()
